@@ -6,7 +6,8 @@ from app.common.logger import get_logger
 from app.common.custom_exceptions import CustomException
 from app.componenets.vector_store import load_vector_store, get_uploaded_documents_info
 from app.componenets.load_llm import load_llm
-from app.config.config import TOP_K
+from app.componenets.query_rewriter import rewrite_query
+from app.config.config import TOP_K, ENABLE_QUERY_REWRITING
 
 logger = get_logger(__name__)
 
@@ -52,7 +53,7 @@ def get_rag_prompt_template() -> PromptTemplate:
     )
 
 
-def query_rag(query: str, top_k: Optional[int] = None, document_ids: Optional[List[str]] = None) -> Dict[str, Any]:
+def query_rag(query: str, top_k: Optional[int] = None, document_ids: Optional[List[str]] = None, language: Optional[str] = None) -> Dict[str, Any]:
     """
     Execute end-to-end RAG retrieval and generation for a user query.
 
@@ -100,9 +101,22 @@ def query_rag(query: str, top_k: Optional[int] = None, document_ids: Optional[Li
         k_value = top_k if top_k is not None else TOP_K
         logger.info(f"Retrieving top {k_value} relevant chunks for query...")
 
+        # ---- Query Rewriting (First LLM Stage - before Embedding Model) ----
+        # Interprets/expands the user query to improve retrieval quality,
+        # matching the diagram's extra LLM before the Embedding Model.
+        retrieval_query = clean_query
+        if ENABLE_QUERY_REWRITING:
+            try:
+                retrieval_query = rewrite_query(clean_query, llm, language=language)
+            except Exception as e:
+                logger.warning(f"Query rewriting skipped due to error: {e}")
+                retrieval_query = clean_query
+        else:
+            logger.info("Query rewriting disabled via ENABLE_QUERY_REWRITING=false.")
+
         # Fetch extra candidates when filtering, so we can still fill top_k
         fetch_k = k_value * 4 if selected_ids else k_value
-        retrieved_docs = db.similarity_search(clean_query, k=fetch_k)
+        retrieved_docs = db.similarity_search(retrieval_query, k=fetch_k)
 
         # ---- Metadata validation (consistency guard) ----
         # Drop any chunk that is no longer in the registry (e.g. deleted docs)
@@ -162,9 +176,12 @@ def query_rag(query: str, top_k: Optional[int] = None, document_ids: Optional[Li
         full_context = "\n\n---\n\n".join(context_parts)
 
         # Generate answer with LLM
+        lang_instruction = ""
+        if language and language.strip().lower() not in ("", "auto"):
+            lang_instruction = f"Answer the user's question in {language}. "
         prompt = get_rag_prompt_template().format(
             context=full_context,
-            question=clean_query
+            question=(lang_instruction + clean_query) if lang_instruction else clean_query
         )
 
         response = llm.invoke(prompt)

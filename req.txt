@@ -10,3 +10,10 @@ flask
 python-dotenv
 sentence-transformers
 faiss-cpu
+# OCR (CPU, multilingual, for scanned/image PDFs)
+paddlepaddle
+paddleocr
+pdf2image
+# Handwriting OCR (TrOCR - English only, CPU, optional fallback)
+transformers
+torch

@@ -289,6 +289,7 @@ def chat_api():
         question = (data.get("question") or data.get("prompts") or "").strip()
         chat_id = (data.get("chat_id") or "").strip()
         document_ids = data.get("document_ids") or []
+        language = (data.get("language") or "").strip()
     else:
         question = (request.form.get("question") or request.form.get("prompts") or "").strip()
         chat_id = (request.form.get("chat_id") or "").strip()
@@ -316,7 +317,7 @@ def chat_api():
                 from app.componenets.history import set_chat_title
                 set_chat_title(chat_id, generate_chat_title(question))
 
-        result = query_rag(question, document_ids=document_ids or None)
+        result = query_rag(question, document_ids=document_ids or None, language=language)
         answer = result.get("answer", "No answer found.")
         sources = result.get("sources", [])
 

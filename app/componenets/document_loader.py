@@ -8,6 +8,11 @@ from langchain.text_splitter import RecursiveCharacterTextSplitter
 from app.common.logger import get_logger
 from app.common.custom_exceptions import CustomException
 from app.config.config import CHUNK_SIZE, CHUNK_OVERLAP
+from app.componenets.ocr_engine import is_ocr_available, ocr_pdf_page, needs_ocr
+from app.componenets.handwriting_ocr import (
+    is_handwriting_ocr_available,
+    ocr_handwriting_image,
+)
 
 logger = get_logger(__name__)
 
@@ -64,6 +69,46 @@ def load_single_document(file_path: str, original_filename: Optional[str] = None
                 for idx, page in enumerate(pages):
                     page_num = page.metadata.get("page", idx)
                     cleaned = clean_text(page.page_content)
+                    ocr_used = False
+
+                    # OCR fallback for scanned / image-based pages
+                    # when PyPDFLoader returns empty or low-quality text.
+                    if needs_ocr(cleaned) and is_ocr_available():
+                        ocr_text = ocr_pdf_page(file_path, idx)
+                        if ocr_text and len(ocr_text) > len(cleaned):
+                            cleaned = ocr_text
+                            ocr_used = True
+                            logger.info(
+                                f"Page {page_num + 1} of '{display_name}' extracted via OCR."
+                            )
+
+                    # Handwriting fallback if PaddleOCR still produced little/no text
+                    # (TrOCR - English handwriting only, optional)
+                    if needs_ocr(cleaned) and is_handwriting_ocr_available():
+                        try:
+                            from pdf2image import convert_from_path
+
+                            images = convert_from_path(
+                                file_path,
+                                first_page=idx + 1,
+                                last_page=idx + 1,
+                                dpi=200,
+                            )
+                            if images:
+                                hw_text = ocr_handwriting_image(images[0])
+                                images[0].close()
+                                del images
+                                if hw_text and len(hw_text) > len(cleaned):
+                                    cleaned = hw_text
+                                    ocr_used = True
+                                    logger.info(
+                                        f"Page {page_num + 1} of '{display_name}' extracted via TrOCR handwriting."
+                                    )
+                        except Exception as e:
+                            logger.warning(
+                                f"Handwriting OCR fallback failed for page {idx + 1}: {e}"
+                            )
+
                     if cleaned:
                         raw_docs.append(Document(
                             page_content=cleaned,
@@ -71,7 +116,8 @@ def load_single_document(file_path: str, original_filename: Optional[str] = None
                                 "source": display_name,
                                 "page": int(page_num) + 1,  # 1-indexed for display
                                 "file_type": "pdf",
-                                "document_id": doc_id
+                                "document_id": doc_id,
+                                "ocr": ocr_used,
                             }
                         ))
             except Exception as e:
